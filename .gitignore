@@ -131,3 +131,6 @@ logs
 log
 outputs
 .history
+tensorboard_log/
+custom_reward/tensorboard_log/
+examples/on_policy_distillation_trainer/tensorboard_log/

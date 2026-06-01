@@ -60,6 +60,8 @@ class DistillationLossConfig(BaseConfig):
         Upper bound for PPO clipping ratio.
     loss_settings (DistillationLossSettings, optional):
         Runtime-populated settings based on loss_mode. Not set by user.
+    jsd_beta_t (float):
+        jsd_topk for teacher weight.
     """
 
     loss_mode: str = "k3"
@@ -84,6 +86,8 @@ class DistillationLossConfig(BaseConfig):
     # Store distillation loss settings for computing the specified loss_mode
     # Not set by user, populated at runtime
     loss_settings: Optional[dict] = None
+
+    jsd_beta_t: float = 0.5
 
     def __post_init__(self):
         self._mutable_fields.add("loss_settings")

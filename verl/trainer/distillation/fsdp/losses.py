@@ -65,14 +65,43 @@ def compute_forward_kl_topk(
     # 2. compute token-wise KL divergence across sp groups
     student_log_probs = F.log_softmax(student_logits, dim=-1)
     student_topk_ids = torch.topk(student_log_probs, k=teacher_topk_ids.shape[-1], dim=-1).indices
-    student_topk_log_probs = torch.gather(student_log_probs, dim=-1, index=teacher_topk_ids)
+    student_topk_log_probs = torch.gather(student_log_probs, dim=-1, index=teacher_topk_ids.long())
     student_mass = student_topk_log_probs.exp().sum(dim=-1)
     teacher_mass = teacher_topk_log_probs.exp().sum(dim=-1)
+
+    student_topk_log_probs_norm = F.log_softmax(student_topk_log_probs, dim=-1)
+    teacher_topk_log_probs_norm = F.log_softmax(teacher_topk_log_probs, dim=-1)
     loss_config: DistillationLossConfig = config.distillation_loss
     if loss_config.log_prob_min_clamp is not None:
-        student_topk_log_probs = student_topk_log_probs.clamp_min(loss_config.log_prob_min_clamp)
-        teacher_topk_log_probs = teacher_topk_log_probs.clamp_min(loss_config.log_prob_min_clamp)
-    distillation_losses = kl_divergence(log_q=student_topk_log_probs, log_p=teacher_topk_log_probs)
+        student_topk_log_probs_norm = student_topk_log_probs_norm.clamp_min(loss_config.log_prob_min_clamp)
+        teacher_topk_log_probs_norm = teacher_topk_log_probs_norm.clamp_min(loss_config.log_prob_min_clamp)
+    
+    if loss_config.loss_mode == "forward_kl_topk":
+        distillation_losses = kl_divergence(log_q=student_topk_log_probs_norm, log_p=teacher_topk_log_probs_norm)
+    elif loss_config.loss_mode == "reverse_kl_topk":
+        distillation_losses = kl_divergence(log_q=teacher_topk_log_probs_norm, log_p=student_topk_log_probs_norm)
+    elif loss_config.loss_mode == "mixed_kl_topk":
+        FKL_losses = kl_divergence(log_q=student_topk_log_probs_norm, log_p=teacher_topk_log_probs_norm)
+        RKL_losses = kl_divergence(log_q=teacher_topk_log_probs_norm, log_p=student_topk_log_probs_norm)
+        distillation_losses = (FKL_losses + RKL_losses) / 2
+        del FKL_losses, RKL_losses
+    elif loss_config.loss_mode == "jsd_topk":
+        beta_t = loss_config.jsd_beta_t
+        beta_t = torch.tensor(beta_t, dtype=student_logits.dtype, device=student_logits.device)
+        log_beta = torch.log(beta_t)
+        log_1_minus_beta = torch.log1p(-beta_t)
+        mixture_log_probs = torch.logsumexp(
+                    torch.stack([student_topk_log_probs_norm + log_1_minus_beta, teacher_topk_log_probs_norm + log_beta]),
+                    dim=0,
+                )
+        FKL_losses = kl_divergence(log_q=mixture_log_probs, log_p=teacher_topk_log_probs_norm)
+        RKL_losses = kl_divergence(log_q=mixture_log_probs, log_p=student_topk_log_probs_norm)
+
+        distillation_losses = beta_t * FKL_losses + (1 - beta_t) * RKL_losses
+        del mixture_log_probs, FKL_losses, RKL_losses
+    else:
+        raise NotImplementedError(f"Unsupported loss_mode: {loss_config.loss_mode=}")
+
 
     # Diagnostics for tracking teacher/student top-k overlap in OPD, following
     # "Rethinking On-Policy Distillation of Large Language Models" (arXiv:2604.13016).
